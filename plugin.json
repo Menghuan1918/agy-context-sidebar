@@ -1,0 +1,15 @@
+{
+  "name": "agy-context-sidebar",
+  "displayName": "Context Sidebar",
+  "description": "Local read-only context window & token usage monitor for Antigravity Desktop.",
+  "suggestedPrompts": [
+    "打开上下文监控面板",
+    "查看当前会话的 token 占用情况",
+    "分析当前对话的缓存命中率与上下文增长"
+  ],
+  "version": "0.1.0",
+  "author": "Menghuan1918",
+  "license": "MIT",
+  "homepage": "https://github.com/Menghuan1918/agy-context-sidebar",
+  "repository": "https://github.com/Menghuan1918/agy-context-sidebar"
+}

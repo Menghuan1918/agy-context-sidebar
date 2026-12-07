@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["server.mjs"],
+  "restart_policy": "always",
+  "display_name": "Context Sidebar",
+  "description": "实时监控当前对话的上下文占用、缓存命中率与累计 Token 趋势",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Context Sidebar",
+    "views": [
+      {
+        "title": "Context",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/"
+      }
+    ]
+  }
+}
