@@ -481,6 +481,46 @@
       font-family: var(--mono);
       color: var(--text-ter);
     }
+
+    /* ---- polish ---- */
+    .topbar { position: sticky; top: 0; z-index: 20; background: var(--bg); padding: 2px 0 8px; margin: -2px 0 0; }
+    .tabs { display: flex; width: 100%; }
+    .tab-btn { flex: 1; justify-content: center; }
+    .tab-badge { font-size: 10px; font-family: var(--mono); padding: 0 5px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); line-height: 15px; }
+    .tab-btn.pulse .tab-badge { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
+    .card { transition: border-color 0.15s ease; }
+    .card:hover { border-color: color-mix(in srgb, var(--accent) 25%, var(--border)); }
+    .bar-track { position: relative; }
+    .bar-mark { position: absolute; top: -1px; bottom: -1px; width: 1px; background: var(--text-ter); opacity: 0.55; }
+    .chip { display: inline-block; font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border-radius: 4px; background: var(--card-subtle); }
+    .chip.good { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
+    .chip.mid { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
+    .chip.bad { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+    .banner { display: flex; align-items: center; gap: 8px; padding: 7px 10px; margin-bottom: 10px; border-radius: 8px; cursor: pointer;
+      background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)); color: var(--accent); font-size: 11.5px; }
+    .banner b { font-weight: 600; }
+    .fade-in { animation: fadeIn 0.2s ease; }
+    @keyframes fadeIn { from { opacity: 0.4; } to { opacity: 1; } }
+
+    /* ---- swarm ---- */
+    .sw-list { display: flex; flex-direction: column; gap: 6px; }
+    .sw-item { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 8px 10px; background: var(--onyx-key); }
+    .sw-item.current { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+    .sw-item.child { margin-left: 14px; }
+    .sw-head { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; min-width: 0; }
+    .sw-name { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sw-role { font-size: 10px; color: var(--text-ter); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+    .sw-cost { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--text-sec); white-space: nowrap; }
+    .st-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-ter); }
+    .st-dot.working { background: var(--success); animation: blink 1.2s ease-in-out infinite; box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent); }
+    @keyframes blink { 50% { opacity: 0.45; } }
+    .sw-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; font-size: 10.5px; color: var(--text-sec); font-variant-numeric: tabular-nums; }
+    .sw-bar { height: 4px; border-radius: 999px; background: var(--card-subtle); overflow: hidden; }
+    .sw-bar > i { display: block; height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+    .sw-share { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--card-subtle); margin: 4px 0 8px; border: 1px solid var(--border-subtle); }
+    .sw-share > i { display: block; height: 100%; }
+    .sw-item { cursor: pointer; }
+    .sw-item:hover { background: var(--onyx-key-hover); }
   </style>
 </head>
 <body>
@@ -497,6 +537,7 @@
 
   <div class="tabs" role="tablist">
     <button class="tab-btn active" id="tabContext" type="button">当前会话</button>
+    <button class="tab-btn" id="tabSwarm" type="button">Swarm <span class="tab-badge" id="swarmBadge" style="display:none"></span></button>
     <button class="tab-btn" id="tabUsage" type="button">模型用量</button>
   </div>
 
@@ -519,6 +560,14 @@
       let usageRange = 'all';
       let usageView = 'tokens';
       let lastUsageData = null;
+      let swarmInfo = null;
+      let swarmAuto = false; // Swarm 页自动刷新默认关闭
+      const isAuto = () => (activeTab === 'swarm' ? swarmAuto : autoRefresh);
+      function syncAutoBtn() {
+        const b = document.getElementById('autoBtn');
+        b.textContent = isAuto() ? '自动: 开' : '自动: 关';
+        b.classList.toggle('active', isAuto());
+      }
 
       function getCurrentConvId() {
         if (window.sidecar && window.sidecar.conversationId) {
@@ -584,14 +633,18 @@
               <td>${esc((s.model || '').replace(/^gemini-/, 'g'))}</td>
               <td class="num">${fmtTok(s.contextTokens)}</td>
               <td class="num ${dCls}">${dSign}${fmtTok(s.delta)}</td>
-              <td class="num">${hitRate}</td>
+              <td class="num"><span class="chip ${s.cacheHitRate >= 80 ? 'good' : s.cacheHitRate >= 40 ? 'mid' : 'bad'}">${hitRate}</span></td>
               <td class="num">${fmtTime(s.createdAt)}</td>
             </tr>
           `;
         }).join('');
 
+        const banner = (swarmInfo && swarmInfo.isSwarm)
+          ? `<div class="banner" id="swarmBanner"><span class="st-dot ${swarmInfo.totals.working ? 'working' : ''}"></span><span>检测到 Swarm：<b>${swarmInfo.totals.members}</b> 个成员，${swarmInfo.totals.working} 个运行中 · 合计 ${fmtTok(swarmInfo.totals.totalTokens)} · ${fmtUsd(swarmInfo.totals.costUsd)}</span><span style="margin-left:auto">查看 →</span></div>`
+          : '';
         root.innerHTML = `
-          <div class="card">
+          ${banner}
+          <div class="card fade-in">
             <div class="hero-head">
               <div>
                 <div class="pct-big" style="color:${pctColor}">${data.usagePercent}%</div>
@@ -599,10 +652,11 @@
               </div>
               <span class="model-pill">${esc(data.model)}</span>
             </div>
-            <div class="bar-track" title="当前上下文构成">
+            <div class="bar-track" title="当前上下文构成（刻度：50% / 80%）">
               <div class="seg-cache" style="width:${cacheW.toFixed(2)}%"></div>
               <div class="seg-input" style="width:${inpW.toFixed(2)}%"></div>
               <div class="seg-output" style="width:${outW.toFixed(2)}%"></div>
+              <i class="bar-mark" style="left:50%"></i><i class="bar-mark" style="left:80%"></i>
             </div>
             <div class="legend">
               <span><i class="dot" style="background:var(--accent)"></i>缓存命中 ${fmtTok(data.lastStep.cacheReadTokens)}</span>
@@ -669,6 +723,8 @@
           </div>
         `;
 
+        const bn = document.getElementById('swarmBanner');
+        if (bn) bn.addEventListener('click', () => setTab('swarm'));
         latestSeries = data.chartSeries || [];
         renderChart(latestSeries);
 
@@ -854,6 +910,79 @@
         wrap.innerHTML = svg + '</svg>';
       }
 
+      function fmtAgo(ms) {
+        const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+        if (s < 60) return `${s} 秒前`;
+        if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+        if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+        return `${Math.floor(s / 86400)} 天前`;
+      }
+
+      function updateSwarmBadge(info) {
+        swarmInfo = info;
+        const b = document.getElementById('swarmBadge');
+        const t = document.getElementById('tabSwarm');
+        if (info && info.isSwarm) {
+          b.style.display = '';
+          b.textContent = info.totals.working ? `${info.totals.working}/${info.totals.members}` : String(info.totals.members);
+          t.classList.toggle('pulse', info.totals.working > 0);
+        } else {
+          b.style.display = 'none';
+          t.classList.remove('pulse');
+        }
+      }
+
+      function renderSwarm(data) {
+        const root = document.getElementById('content');
+        if (!data || !data.isSwarm) {
+          root.innerHTML = '<div class="card empty">当前会话不属于 Swarm（未发现协调者 / 子代理会话）。<br><span style="font-size:11px;color:var(--text-ter)">使用 /swarm 启动多代理协作后，这里会自动展示各成员状态。</span></div>';
+          return;
+        }
+        const t = data.totals;
+        const palette = ['#2f7fc1', '#239b56', '#8250df', '#c88a1e', '#d13b3b', '#0969da', '#bf3989', '#1b7c83'];
+        const colorOf = new Map(data.members.map((m, i) => [m.id, palette[i % palette.length]]));
+        const total = Math.max(1, t.totalTokens);
+        const shareHtml = data.members.filter((m) => m.totalTokens > 0)
+          .map((m) => `<i style="width:${(m.totalTokens / total * 100).toFixed(2)}%;background:${colorOf.get(m.id)}" title="${esc(m.name)} ${fmtTok(m.totalTokens)}"></i>`).join('');
+        const sorted = [...data.members];
+        const itemsHtml = sorted.map((m) => {
+          const pctCol = m.usagePercent >= 80 ? 'var(--danger)' : m.usagePercent >= 50 ? 'var(--warning)' : 'var(--accent)';
+          const cacheRate = (m.inputTokens + m.cacheReadTokens) > 0 ? (m.cacheReadTokens / (m.inputTokens + m.cacheReadTokens) * 100).toFixed(0) : 0;
+          return `
+            <div class="sw-item ${m.isCurrent ? 'current' : ''} ${m.depth > 0 ? 'child' : ''}" style="margin-left:${Math.max(0, m.depth - 1) * 14 + (m.depth > 0 ? 0 : 0)}px" title="${esc(m.title)}">
+              <div class="sw-head">
+                <i class="st-dot ${m.status}"></i>
+                <i class="dot" style="background:${colorOf.get(m.id)}"></i>
+                <span class="sw-name">${esc(m.name)}</span>
+                <span class="sw-role">${m.role === 'coordinator' ? '协调者' : m.depth > 1 ? '子代理' : 'Worker'}</span>
+                ${m.isCurrent ? '<span class="sw-role" style="color:var(--accent);border-color:var(--accent)">当前</span>' : ''}
+                <span class="sw-cost">${fmtUsd(m.costUsd)}</span>
+              </div>
+              <div class="sw-bar" title="上下文占用 ${m.usagePercent}%"><i style="width:${Math.max(1, m.usagePercent)}%;background:${pctCol}"></i></div>
+              <div class="sw-meta">
+                <span>${m.status === 'working' ? '运行中' : '空闲'} · ${fmtAgo(m.lastActiveMs)}</span>
+                <span>上下文 ${fmtTok(m.contextTokens)} (${m.usagePercent}%)</span>
+                <span>${m.steps} 步 · ${m.toolCalls} 工具${m.lastTool ? ` · ${esc(m.lastTool)}` : ''}</span>
+                <span>Σ ${fmtTok(m.totalTokens)} · 缓存 ${cacheRate}%</span>
+                <span>${esc(m.modelLabel)}</span>
+              </div>
+            </div>`;
+        }).join('');
+
+        root.innerHTML = `
+          <div class="grid">
+            <div class="kpi"><div class="kpi-label">成员 / 运行中</div><div class="kpi-val">${t.members} / ${t.working}</div><div class="kpi-sub">${t.steps} 步 · ${t.toolCalls} 工具</div></div>
+            <div class="kpi"><div class="kpi-label">合计 Token</div><div class="kpi-val">${fmtTok(t.totalTokens)}</div><div class="kpi-sub">输出 ${fmtTok(t.outputTokens)}</div></div>
+            <div class="kpi"><div class="kpi-label">综合缓存命中率</div><div class="kpi-val">${t.cacheHitRate}%</div><div class="kpi-sub">读取 ${fmtTok(t.cacheReadTokens)}</div></div>
+            <div class="kpi" title="按公开 API 单价折算"><div class="kpi-label">API 等效成本</div><div class="kpi-val">${fmtUsd(t.costUsd)}</div><div class="kpi-sub">全部成员合计</div></div>
+          </div>
+          <div class="card fade-in">
+            <div class="section-title"><span>成员 Token 占比</span><span class="section-sub">${t.members} 个会话</span></div>
+            <div class="sw-share">${shareHtml}</div>
+            <div class="sw-list">${itemsHtml}</div>
+          </div>`;
+      }
+
       function renderModelUsage(data) {
         lastUsageData = data;
         const root = document.getElementById('content');
@@ -1024,6 +1153,12 @@
           }
           const convId = getCurrentConvId();
           lastConvId = convId;
+          const swarmRes = await fetchFn(`/api/swarm?conversationId=${encodeURIComponent(convId)}`).catch(() => null);
+          if (swarmRes && swarmRes.ok) updateSwarmBadge(await swarmRes.json());
+          if (activeTab === 'swarm') {
+            renderSwarm(swarmInfo);
+            return;
+          }
           const res = await fetchFn(`/api/context?conversationId=${encodeURIComponent(convId)}`);
           if (!res.ok) return;
           const data = await res.json();
@@ -1035,31 +1170,24 @@
 
       function resetTimer() {
         if (timer) clearInterval(timer);
-        if (autoRefresh) {
-          timer = setInterval(refresh, 5000);
-        }
+        timer = setInterval(() => { if (isAuto()) refresh(); }, 5000);
       }
 
-      document.getElementById('tabContext').addEventListener('click', () => {
-        activeTab = 'context';
-        document.getElementById('tabContext').classList.add('active');
-        document.getElementById('tabUsage').classList.remove('active');
+      function setTab(tab) {
+        activeTab = tab;
+        const ids = { context: 'tabContext', swarm: 'tabSwarm', usage: 'tabUsage' };
+        for (const [k, id] of Object.entries(ids)) document.getElementById(id).classList.toggle('active', k === tab);
+        syncAutoBtn();
         refresh();
-      });
-
-      document.getElementById('tabUsage').addEventListener('click', () => {
-        activeTab = 'usage';
-        document.getElementById('tabUsage').classList.add('active');
-        document.getElementById('tabContext').classList.remove('active');
-        refresh();
-      });
+      }
+      document.getElementById('tabContext').addEventListener('click', () => setTab('context'));
+      document.getElementById('tabSwarm').addEventListener('click', () => setTab('swarm'));
+      document.getElementById('tabUsage').addEventListener('click', () => setTab('usage'));
 
       document.getElementById('refreshBtn').addEventListener('click', refresh);
       document.getElementById('autoBtn').addEventListener('click', (e) => {
-        autoRefresh = !autoRefresh;
-        e.target.textContent = autoRefresh ? '自动: 开' : '自动: 关';
-        e.target.classList.toggle('active', autoRefresh);
-        resetTimer();
+        if (activeTab === 'swarm') swarmAuto = !swarmAuto; else autoRefresh = !autoRefresh;
+        syncAutoBtn();
       });
 
       setInterval(() => {

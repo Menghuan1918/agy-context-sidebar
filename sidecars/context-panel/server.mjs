@@ -521,6 +521,159 @@ function aggregateModelUsage(range = 'all') {
   };
 }
 
+// ---------- Swarm / 子代理 ----------
+const SWARM_ACTIVE_MS = 45_000;
+const metaCache = new Map(); // id -> { parentId, name }
+const summaryCache = new Map(); // id -> { sig, summary }
+
+function readConvMeta(id, tPath) {
+  const hit = metaCache.get(id);
+  if (hit) return hit;
+  let parentId = '';
+  let name = '';
+  try {
+    const fd = fs.openSync(tPath, 'r');
+    const buf = Buffer.alloc(8192);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    for (const line of buf.toString('utf8', 0, n).split('\n').slice(0, 8)) {
+      if (!line.trim()) continue;
+      let d;
+      try { d = JSON.parse(line); } catch { continue; }
+      if (d.type !== 'SYSTEM_MESSAGE' || typeof d.content !== 'string') continue;
+      const m = d.content.match(/sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/);
+      if (m && m[1] !== id) {
+        parentId = m[1];
+        const nm = d.content.match(/for @([\w-]+)/) || d.content.match(/@([\w-]+)/);
+        if (nm) name = nm[1];
+        break;
+      }
+    }
+  } catch { /* ignore */ }
+  const meta = { parentId, name };
+  if (parentId) metaCache.set(id, meta); // 无父会话的结果不缓存（日志可能尚未写入）
+  return meta;
+}
+
+function summarizeConversation(id, tPath, stat) {
+  const sig = `${stat.mtimeMs}:${stat.size}`;
+  const cached = summaryCache.get(id);
+  if (cached && cached.sig === sig) return cached.summary;
+
+  let steps = 0, tools = 0, inp = 0, cache = 0, out = 0, cost = 0;
+  let model = '', lastCtx = 0, lastTool = '', lastTs = 0;
+  const swarmTools = { spawned: 0 };
+  let raw = '';
+  try { raw = fs.readFileSync(tPath, 'utf8'); } catch { /* ignore */ }
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { continue; }
+    if (d.type !== 'PLANNER_RESPONSE') continue;
+    const i = Number(d.input_tokens || 0), c = Number(d.cache_read_tokens || 0), o = Number(d.output_tokens || 0);
+    steps++; inp += i; cache += c; out += o;
+    lastCtx = i + c + o;
+    if (d.model) model = d.model;
+    const ts = d.created_at ? Date.parse(d.created_at) : NaN;
+    if (Number.isFinite(ts)) lastTs = ts;
+    if (Array.isArray(d.tool_calls)) {
+      tools += d.tool_calls.length;
+      if (d.tool_calls.length) lastTool = d.tool_calls[d.tool_calls.length - 1].name || lastTool;
+      for (const tc of d.tool_calls) {
+        if (tc.name === 'swarm' && /add/.test(JSON.stringify(tc.args || {}))) swarmTools.spawned++;
+      }
+    }
+    const sc = stepCost(model, i, c, o, ts);
+    if (sc) cost += sc.cost;
+  }
+  const limit = getContextLimit(model);
+  const summary = {
+    id, title: readConversationTitle(tPath, id), model: model || 'unknown', modelLabel: formatModelLabel(model),
+    steps, toolCalls: tools, inputTokens: inp, cacheReadTokens: cache, outputTokens: out,
+    totalTokens: inp + cache + out, costUsd: Number(cost.toFixed(4)),
+    contextTokens: lastCtx, contextLimit: limit,
+    usagePercent: Number(Math.min(100, (lastCtx / limit) * 100).toFixed(1)),
+    lastTool, lastActiveMs: Math.max(lastTs, 0) || stat.mtimeMs, mtimeMs: stat.mtimeMs,
+  };
+  summaryCache.set(id, { sig, summary });
+  return summary;
+}
+
+function buildSwarm(conversationId) {
+  const infos = new Map(); // id -> { tPath, stat, parentId, name }
+  if (!fs.existsSync(BRAIN_DIR)) return { isSwarm: false, members: [] };
+  for (const ent of fs.readdirSync(BRAIN_DIR, { withFileTypes: true })) {
+    if (!ent.isDirectory()) continue;
+    const tPath = path.join(BRAIN_DIR, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+    let stat;
+    try { stat = fs.statSync(tPath); } catch { continue; }
+    const meta = readConvMeta(ent.name, tPath);
+    infos.set(ent.name, { tPath, stat, parentId: meta.parentId, name: meta.name });
+  }
+
+  let cur = typeof conversationId === 'string' ? conversationId.trim() : '';
+  if (!cur || !infos.has(cur)) {
+    const latest = findLatestTranscript();
+    cur = latest ? latest.id : '';
+  }
+  if (!cur) return { isSwarm: false, members: [] };
+
+  // 向上找到根协调者
+  let root = cur;
+  for (let i = 0; i < 10; i++) {
+    const p = infos.get(root)?.parentId;
+    if (p && infos.has(p)) root = p; else break;
+  }
+
+  const depthOf = (id) => {
+    let d = 0, x = id;
+    while (d < 10) {
+      const p = infos.get(x)?.parentId;
+      if (p && infos.has(p)) { x = p; d++; } else break;
+    }
+    return x === root ? d : -1;
+  };
+
+  const now = Date.now();
+  const members = [];
+  for (const [id, info] of infos.entries()) {
+    const depth = id === root ? 0 : depthOf(id);
+    if (depth < 0) continue;
+    const s = summarizeConversation(id, info.tPath, info.stat);
+    const active = now - info.stat.mtimeMs < SWARM_ACTIVE_MS;
+    members.push({
+      ...s,
+      name: id === root ? 'coordinator' : (info.name || id.slice(0, 6)),
+      role: id === root ? 'coordinator' : 'worker',
+      parentId: info.parentId || '',
+      depth,
+      status: active ? 'working' : 'idle',
+      isCurrent: id === cur,
+    });
+  }
+  members.sort((a, b) => a.depth - b.depth || a.name.localeCompare(b.name));
+
+  const totals = members.reduce((t, m) => {
+    t.totalTokens += m.totalTokens; t.inputTokens += m.inputTokens; t.cacheReadTokens += m.cacheReadTokens;
+    t.outputTokens += m.outputTokens; t.steps += m.steps; t.toolCalls += m.toolCalls; t.costUsd += m.costUsd;
+    if (m.status === 'working') t.working++;
+    return t;
+  }, { totalTokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, steps: 0, toolCalls: 0, costUsd: 0, working: 0 });
+  const prompt = totals.inputTokens + totals.cacheReadTokens;
+  totals.cacheHitRate = prompt > 0 ? Number(((totals.cacheReadTokens / prompt) * 100).toFixed(1)) : 0;
+  totals.costUsd = Number(totals.costUsd.toFixed(4));
+  totals.members = members.length;
+
+  return {
+    isSwarm: members.length > 1,
+    rootId: root,
+    currentId: cur,
+    totals,
+    members,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
 
@@ -561,6 +714,13 @@ const server = http.createServer((req, res) => {
       'Cache-Control': 'no-store',
     });
     res.end(JSON.stringify(data));
+    return;
+  }
+
+  if (url.pathname === '/api/swarm') {
+    const convId = url.searchParams.get('conversationId') || process.env.ANTIGRAVITY_CONVERSATION_ID || '';
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(buildSwarm(convId)));
     return;
   }
 
